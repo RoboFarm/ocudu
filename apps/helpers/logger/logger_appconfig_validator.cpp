@@ -5,10 +5,20 @@
 
 #include "logger_appconfig_validator.h"
 #include "logger_appconfig.h"
+#include "fmt/format.h"
 
 using namespace ocudu;
 
 bool ocudu::validate_logger_appconfig(const logger_appconfig& config)
 {
-  return !config.filename.empty();
+  if (config.filename.empty()) {
+    return false;
+  }
+
+  if (config.max_files != 0 && config.max_file_size_mb == 0) {
+    fmt::println("Log max_files={} requires max_file_size_mb to be set", config.max_files);
+    return false;
+  }
+
+  return true;
 }

@@ -6,18 +6,27 @@
 
 #include "file_utils.h"
 #include "ocudu/ocudulog/sink.h"
+#include <cstdio>
 
 namespace ocudulog {
 
 /// This sink implementation writes to files. Includes the optional feature of
 /// file rotation: a new file is created when file size exceeds an established
-/// threshold.
+/// threshold. When a maximum number of files is also set, the files form a ring:
+/// the current file always uses the base name, older files are shifted one index
+/// up and the oldest one is discarded.
 class file_sink : public sink
 {
 public:
-  file_sink(std::string name, size_t max_size_, bool mark_eof_, bool force_flush_, std::unique_ptr<log_formatter> f) :
+  file_sink(std::string                    name,
+            size_t                         max_size_,
+            bool                           mark_eof_,
+            bool                           force_flush_,
+            std::unique_ptr<log_formatter> f,
+            size_t                         max_files_ = 0) :
     sink(std::move(f)),
     max_size((max_size_ == 0) ? 0 : std::max<size_t>(max_size_, 4 * 1024)),
+    max_files(max_files_),
     mark_eof(mark_eof_),
     force_flush(force_flush_),
     base_filename(std::move(name))
@@ -83,9 +92,25 @@ private:
     if (max_size && current_size >= max_size) {
       // TODO: consider handle_eof() here
       current_size = size;
+      if (max_files) {
+        return rotate_files();
+      }
       return create_file();
     }
     return {};
+  }
+
+  /// Shifts the existing files one index up, discarding the oldest one, and
+  /// recreates the file with the base name.
+  detail::error_string rotate_files()
+  {
+    handler.close();
+    std::remove(file_utils::build_filename_with_index(base_filename, max_files - 1).c_str());
+    for (size_t i = max_files - 1; i != 0; --i) {
+      std::rename(file_utils::build_filename_with_index(base_filename, i - 1).c_str(),
+                  file_utils::build_filename_with_index(base_filename, i).c_str());
+    }
+    return handler.create(base_filename);
   }
 
   /// Prints the \c eof_msg to the file if the feature is activated
@@ -98,6 +123,7 @@ private:
 
 private:
   const size_t      max_size;
+  const size_t      max_files;
   const bool        mark_eof;
   const bool        force_flush;
   const std::string base_filename;

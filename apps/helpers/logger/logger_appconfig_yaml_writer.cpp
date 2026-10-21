@@ -12,6 +12,8 @@ void ocudu::fill_logger_appconfig_in_yaml_schema(YAML::Node& node, const logger_
 {
   YAML::Node log_node          = node["log"];
   log_node["filename"]         = config.filename;
+  log_node["max_file_size_mb"] = config.max_file_size_mb;
+  log_node["max_files"]        = config.max_files;
   log_node["all_level"]        = ocudulog::basic_level_to_string(config.all_level);
   log_node["lib_level"]        = ocudulog::basic_level_to_string(config.lib_level);
   log_node["e2ap_level"]       = ocudulog::basic_level_to_string(config.e2ap_level);

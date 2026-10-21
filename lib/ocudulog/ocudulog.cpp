@@ -412,7 +412,7 @@ sink* ocudulog::create_stderr_sink(const std::string& name)
   return ocudulog_instance::get().get_sink_repo().find("stderr")->get();
 }
 
-sink* ocudulog::create_file_sink(const std::string& path, size_t max_size, bool mark_eof)
+sink* ocudulog::create_file_sink(const std::string& path, size_t max_size, bool mark_eof, size_t max_files)
 {
   //: TODO: GCC5 or lower versions emits an error if we use the new() expression
   // directly, use redundant piecewise_construct instead.
@@ -420,8 +420,12 @@ sink* ocudulog::create_file_sink(const std::string& path, size_t max_size, bool 
       .get_sink_repo()
       .emplace(std::piecewise_construct,
                std::forward_as_tuple(path),
-               std::forward_as_tuple(new file_sink(
-                   path, max_size, mark_eof, false, std::unique_ptr<log_formatter>(new contextual_text_formatter))))
+               std::forward_as_tuple(new file_sink(path,
+                                                   max_size,
+                                                   mark_eof,
+                                                   false,
+                                                   std::unique_ptr<log_formatter>(new contextual_text_formatter),
+                                                   max_files)))
       .get();
 }
 

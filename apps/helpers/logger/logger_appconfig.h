@@ -14,6 +14,10 @@ namespace ocudu {
 struct logger_appconfig {
   /// Path to log file or "stdout" to print to console.
   std::string filename = "stdout";
+  /// Maximum size of the log file in megabytes before it is rotated, zero for unlimited.
+  unsigned max_file_size_mb = 0;
+  /// Maximum number of log files kept when rotating, including the current one. Zero keeps all of them.
+  unsigned max_files = 0;
   /// Default log level for all layers.
   ocudulog::basic_levels all_level = ocudulog::basic_levels::warning;
   /// Generic log level assigned to library components without layer-specific level.

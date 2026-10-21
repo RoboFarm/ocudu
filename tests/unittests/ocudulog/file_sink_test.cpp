@@ -123,11 +123,69 @@ static bool when_data_written_exceeds_size_threshold_then_new_file_is_created()
   return true;
 }
 
+static bool when_max_files_is_set_then_files_are_rotated_in_a_ring()
+{
+  std::string                          filename0 = file_utils::build_filename_with_index(log_filename, 0);
+  std::string                          filename1 = file_utils::build_filename_with_index(log_filename, 1);
+  std::string                          filename2 = file_utils::build_filename_with_index(log_filename, 2);
+  std::string                          filename3 = file_utils::build_filename_with_index(log_filename, 3);
+  file_test_utils::scoped_file_deleter deleter   = {filename0, filename1, filename2, filename3};
+
+  file_sink file(
+      log_filename, 5001, false, false, std::unique_ptr<log_formatter>(new test_dummies::log_formatter_dummy), 3);
+
+  // Write 4 files worth of 1000 byte entries, each file tagged with its own character.
+  for (char tag : {'a', 'b', 'c', 'd'}) {
+    std::string entry(999, tag);
+    entry += '\n';
+    for (unsigned i = 0; i != 5; ++i) {
+      file.write(detail::memory_buffer(entry));
+    }
+  }
+  file.flush();
+
+  // Only 3 files are kept: the current one with the base name and the 2 previous ones, the oldest is discarded.
+  ASSERT_EQ(file_test_utils::file_exists(filename3), false);
+  ASSERT_EQ(file_test_utils::compare_file_contents(filename0, std::vector<std::string>(5, std::string(999, 'd') + '\n')),
+            true);
+  ASSERT_EQ(file_test_utils::compare_file_contents(filename1, std::vector<std::string>(5, std::string(999, 'c') + '\n')),
+            true);
+  ASSERT_EQ(file_test_utils::compare_file_contents(filename2, std::vector<std::string>(5, std::string(999, 'b') + '\n')),
+            true);
+
+  return true;
+}
+
+static bool when_max_files_is_one_then_file_is_recreated()
+{
+  std::string                          filename0 = file_utils::build_filename_with_index(log_filename, 0);
+  std::string                          filename1 = file_utils::build_filename_with_index(log_filename, 1);
+  file_test_utils::scoped_file_deleter deleter   = {filename0, filename1};
+
+  file_sink file(
+      log_filename, 5001, false, false, std::unique_ptr<log_formatter>(new test_dummies::log_formatter_dummy), 1);
+
+  std::string old_entry = std::string(999, 'a') + '\n';
+  for (unsigned i = 0; i != 5; ++i) {
+    file.write(detail::memory_buffer(old_entry));
+  }
+  std::string new_entry = std::string(999, 'b') + '\n';
+  file.write(detail::memory_buffer(new_entry));
+  file.flush();
+
+  ASSERT_EQ(file_test_utils::file_exists(filename1), false);
+  ASSERT_EQ(file_test_utils::compare_file_contents(filename0, {new_entry}), true);
+
+  return true;
+}
+
 int main()
 {
   TEST_FUNCTION(when_data_is_written_to_file_then_contents_are_valid);
   TEST_FUNCTION(test_end_of_file_mark);
   TEST_FUNCTION(when_data_written_exceeds_size_threshold_then_new_file_is_created);
+  TEST_FUNCTION(when_max_files_is_set_then_files_are_rotated_in_a_ring);
+  TEST_FUNCTION(when_max_files_is_one_then_file_is_recreated);
 
   return 0;
 }

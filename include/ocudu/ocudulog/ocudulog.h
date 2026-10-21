@@ -215,8 +215,11 @@ bool install_custom_sink(const std::string& id, std::unique_ptr<sink> s);
 /// new file each time the current file exceeds this value. The units of
 /// max_size are bytes.
 /// The \c mark_eof flag specifies if an end mark should be added when the sink is closed.
+/// Specifying a max_files value different to zero, together with a non zero max_size, makes the sink keep at most
+/// max_files files: the current one in the specified path and the older ones shifted to increasing indexes, discarding
+/// the oldest.
 /// NOTE: Deprecated, use fetch_file_sink instead.
-sink* create_file_sink(const std::string& path, size_t max_size = 0, bool mark_eof = true);
+sink* create_file_sink(const std::string& path, size_t max_size = 0, bool mark_eof = true, size_t max_files = 0);
 
 /// Creates a new sink that writes into the stdout stream and registers it into
 /// a sink repository so that it can be later retrieved in other parts of the

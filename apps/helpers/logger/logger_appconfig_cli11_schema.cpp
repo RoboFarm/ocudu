@@ -23,6 +23,17 @@ static void configure_cli11_log_args(CLI::App& app, logger_appconfig& log_params
   };
 
   add_option(app, "--filename", log_params.filename, "Log file output path")->capture_default_str();
+  add_option(app,
+             "--max_file_size_mb",
+             log_params.max_file_size_mb,
+             "Maximum log file size in MB before rotating to a new file (zero for unlimited)")
+      ->capture_default_str();
+  add_option(app,
+             "--max_files",
+             log_params.max_files,
+             "Maximum number of log files kept when rotating, including the current one, overwriting the oldest (zero "
+             "keeps all of them)")
+      ->capture_default_str();
 
   app_helpers::add_log_option(
       app, log_params.all_level, "--all_level", "Default log level for PHY, MAC, RLC, PDCP, RRC, SDAP, NGAP and GTPU");

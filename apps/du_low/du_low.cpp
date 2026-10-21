@@ -81,10 +81,14 @@ static void app_error_report_handler()
   ocudulog::flush();
 }
 
-static void initialize_log(const std::string& filename)
+static void initialize_log(const logger_appconfig& log_cfg)
 {
-  ocudulog::sink* log_sink =
-      (filename == "stdout") ? ocudulog::create_stdout_sink() : ocudulog::create_file_sink(filename);
+  ocudulog::sink* log_sink = (log_cfg.filename == "stdout")
+                                 ? ocudulog::create_stdout_sink()
+                                 : ocudulog::create_file_sink(log_cfg.filename,
+                                                              size_t(log_cfg.max_file_size_mb) * 1024 * 1024,
+                                                              true,
+                                                              log_cfg.max_files);
   if (log_sink == nullptr) {
     report_error("Could not create application main log sink.\n");
   }
@@ -173,7 +177,7 @@ int main(int argc, char** argv)
   }
 
   // Set up logging.
-  initialize_log(du_low_cfg.log_cfg.filename);
+  initialize_log(du_low_cfg.log_cfg);
   auto log_flusher = make_scope_exit([]() { ocudulog::flush(); });
   register_app_logs(du_low_cfg, *o_du_app_unit);
 
