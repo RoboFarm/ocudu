@@ -138,3 +138,45 @@ TEST_F(UpperPhyRxSymbolHandlerFixture, handling_valid_pusch_pdu_calls_uplink_pro
   ASSERT_EQ(default_ul_proc_spy->get_on_rx_symbol_count(), 0);
   ASSERT_EQ(default_ul_proc_spy->get_last_end_symbol_index(), std::numeric_limits<unsigned>::max());
 }
+
+TEST(UplinkProcessorPoolTest, rejected_slot_keeps_symbol_routing_of_previous_slot)
+{
+  static constexpr slot_point first_slot = {0, 0, 0};
+  // The routing of received symbols repeats every 16 slots.
+  const slot_point aliased_slot = first_slot + 16;
+
+  auto default_proc     = std::make_unique<uplink_processor_spy>();
+  auto first_proc       = std::make_unique<uplink_processor_spy>();
+  auto second_proc      = std::make_unique<uplink_processor_spy>();
+  auto default_proc_spy = default_proc.get();
+  auto first_proc_spy   = first_proc.get();
+  auto second_proc_spy  = second_proc.get();
+  second_proc_spy->set_busy(true);
+
+  uplink_processor_pool_config config_pool;
+  config_pool.default_processor = std::move(default_proc);
+  config_pool.ul_processors.emplace_back();
+  config_pool.ul_processors.back().scs = subcarrier_spacing::kHz15;
+  config_pool.ul_processors.back().procs.push_back(std::move(first_proc));
+  config_pool.ul_processors.back().procs.push_back(std::move(second_proc));
+  std::unique_ptr<uplink_processor_pool> pool = create_uplink_processor_pool(std::move(config_pool));
+  upper_phy_rx_symbol_handler_impl       rx_handler(pool->get_slot_processor_pool());
+
+  // The first processor accepts the first slot.
+  ASSERT_TRUE(pool->get_slot_pdu_repository_pool().get_pdu_slot_repository(first_slot).is_valid());
+
+  // The second processor is busy and rejects the aliased slot.
+  ASSERT_FALSE(pool->get_slot_pdu_repository_pool().get_pdu_slot_repository(aliased_slot).is_valid());
+
+  // A late symbol of the first slot reaches the processor that accepted the first slot.
+  resource_grid_dummy         rg;
+  shared_resource_grid_spy    shared_rg(rg);
+  upper_phy_rx_symbol_context ctx = {};
+  ctx.slot                        = first_slot;
+  ctx.symbol                      = 13;
+  rx_handler.handle_rx_symbol(ctx, shared_rg.get_grid(), true);
+
+  ASSERT_EQ(first_proc_spy->get_on_rx_symbol_count(), 1);
+  ASSERT_EQ(second_proc_spy->get_on_rx_symbol_count(), 0);
+  ASSERT_EQ(default_proc_spy->get_on_rx_symbol_count(), 0);
+}

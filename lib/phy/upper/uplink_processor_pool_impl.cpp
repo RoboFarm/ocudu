@@ -41,8 +41,14 @@ unique_uplink_pdu_slot_repository uplink_processor_pool_impl::get_pdu_slot_repos
   // Get processor.
   uplink_processor& processor = processors.get_processor(slot);
 
-  // Assign the processor to the circular array, where it will later be retrieved by the receiver symbol handler.
-  assigned_processors[slot.system_slot()].store(&processor, std::memory_order_release);
+  unique_uplink_pdu_slot_repository repository = processor.get_pdu_slot_repository(slot);
 
-  return processor.get_pdu_slot_repository(slot);
+  // Assign the processor to the circular array, where it will later be retrieved by the receiver symbol handler. A
+  // processor that rejects the slot does not take the entry, so that late symbols of the slot that used the entry 16
+  // slots earlier still reach their processor.
+  if (repository.is_valid()) {
+    assigned_processors[slot.system_slot()].store(&processor, std::memory_order_release);
+  }
+
+  return repository;
 }

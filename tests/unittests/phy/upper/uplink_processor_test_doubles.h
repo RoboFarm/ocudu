@@ -17,8 +17,15 @@ class uplink_processor_spy : public uplink_processor,
 public:
   unique_uplink_pdu_slot_repository get_pdu_slot_repository(slot_point slot) override
   {
+    // A busy processor rejects the slot with an invalid repository.
+    if (busy) {
+      return {};
+    }
     return unique_uplink_pdu_slot_repository(*this);
   }
+
+  /// Makes the processor reject new slots, as an uplink processor that is still processing a previous slot.
+  void set_busy(bool busy_) { busy = busy_; }
 
   void stop() override {}
 
@@ -65,6 +72,7 @@ private:
   void discard_slot() override {}
 
 private:
+  bool     busy                            = false;
   bool     has_add_pusch_pdu_method_called = false;
   bool     has_add_pucch_pdu_method_called = false;
   bool     has_add_srs_pdu_method_called   = false;
