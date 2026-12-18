@@ -157,6 +157,16 @@ prach_detection_result prach_detector_generic_impl::detect(const prach_buffer& i
   unsigned max_delay_samples = (N_cs == 0) ? cp_prach : std::min(std::max(N_cs, 1U) - 1U, cp_prach);
   max_delay_samples          = (max_delay_samples * dft_size) / L_ra;
 
+  // Extend the detection window before the zero delay, as long preambles can arrive slightly early. Otherwise, the
+  // power of an early preamble counts as noise and hides the preamble at any SNR. The extension never exceeds the last
+  // 1/5 of the adjacent window, which is neglected below, so that a delay maps to a single preamble.
+  unsigned nof_early_samples = 0;
+  if (is_long_preamble(config.format)) {
+    nof_early_samples =
+        std::min(static_cast<unsigned>(std::ceil(MAX_EARLY_ARRIVAL_S * sampling_rate_Hz)), max_delay_samples / 5);
+  }
+  win_width += nof_early_samples;
+
   // Calculate number of symbols.
   unsigned nof_symbols = preamble_info.nof_symbols;
 
@@ -264,7 +274,7 @@ prach_detection_result prach_detector_generic_impl::detect(const prach_buffer& i
         // Process each shift of the sequence.
         for (unsigned i_window = 0; i_window != nof_shifts; ++i_window) {
           // Calculate the start of the window.
-          unsigned window_start = (dft_size - (N_cs * i_window * dft_size) / L_ra) % dft_size;
+          unsigned window_start = (2 * dft_size - (N_cs * i_window * dft_size) / L_ra - nof_early_samples) % dft_size;
 
           // Calculate reference energy.
           float reference = 0.0F;
@@ -280,10 +290,16 @@ prach_detection_result prach_detector_generic_impl::detect(const prach_buffer& i
           // Select modulus square view for the window.
           span<float> window_mod_square = span<float>(temp2).first(win_width);
 
-          // Scale window.
-          ocuduvec::sc_prod(window_mod_square,
-                            mod_square.subspan(window_start, win_width),
-                            static_cast<float>(dft_size) / static_cast<float>(L_ra));
+          // Scale window. The window wraps around the end of the correlation if it starts before the zero delay.
+          float    window_scaling = static_cast<float>(dft_size) / static_cast<float>(L_ra);
+          unsigned nof_samples    = std::min(win_width, dft_size - window_start);
+          ocuduvec::sc_prod(
+              window_mod_square.first(nof_samples), mod_square.subspan(window_start, nof_samples), window_scaling);
+          if (nof_samples != win_width) {
+            ocuduvec::sc_prod(window_mod_square.last(win_width - nof_samples),
+                              mod_square.first(win_width - nof_samples),
+                              window_scaling);
+          }
 
           // Select metric global numerator.
           span<float> window_metric_global_num = metric_global_num.get_view({i_window});
@@ -325,12 +341,15 @@ prach_detection_result prach_detector_generic_impl::detect(const prach_buffer& i
       std::pair<unsigned, float> max_element = ocuduvec::max_element(metric_global);
 
       // Extract peak value and index from the iterator.
-      unsigned delay = max_element.first;
-      float    peak  = max_element.second;
+      unsigned i_peak = max_element.first;
+      float    peak   = max_element.second;
+
+      // Early preambles have no delay to compensate, and a negative timing advance is not valid in a RAR.
+      unsigned delay = (i_peak > nof_early_samples) ? i_peak - nof_early_samples : 0;
 
       // Compare with the threshold. Note that we neglect the last 1/5 of the detection window because it may contain
       // spurious peaks due to the adjacent window.
-      if ((delay < metric_global.size()) && (peak > threshold) &&
+      if ((i_peak < metric_global.size()) && (peak > threshold) &&
           (delay < static_cast<float>(max_delay_samples) * 0.8)) {
         prach_detection_result::preamble_indication& info = result.preambles.emplace_back();
         info.preamble_index                               = preamble_index;
@@ -343,7 +362,7 @@ prach_detection_result prach_detector_generic_impl::detect(const prach_buffer& i
         if (combine_symbols) {
           power_normalization *= nof_symbols;
         }
-        float preamble_power   = window_metric_global_num[delay] / static_cast<float>(power_normalization);
+        float preamble_power   = window_metric_global_num[i_peak] / static_cast<float>(power_normalization);
         info.preamble_power_dB = convert_power_to_dB(preamble_power);
       }
     }

@@ -47,6 +47,12 @@ private:
   /// Maximum IDFT size allowed.
   static constexpr unsigned MAX_IDFT_SIZE = 4096;
 
+  /// Maximum time in seconds that a long preamble can arrive before the zero delay.
+  static constexpr double MAX_EARLY_ARRIVAL_S = 2e-6;
+
+  /// Maximum number of metric elements, including the detection window extensions for early preambles.
+  static constexpr unsigned MAX_METRIC_SIZE = 2 * MAX_IDFT_SIZE;
+
   /// \brief Estimates and accumulates the noise estimation.
   ///
   /// For each possible timing offset in the detection window, the noise is estimated by subtracting \c input (roughly
@@ -84,10 +90,10 @@ private:
   float threshold_scaling = 1.0F;
 
   /// Metric global numerator.
-  static_tensor<static_cast<unsigned>(metric_global_dims::all), float, MAX_IDFT_SIZE, metric_global_dims>
+  static_tensor<static_cast<unsigned>(metric_global_dims::all), float, MAX_METRIC_SIZE, metric_global_dims>
       metric_global_num;
   /// Metric global denominator.
-  static_tensor<static_cast<unsigned>(metric_global_dims::all), float, MAX_IDFT_SIZE, metric_global_dims>
+  static_tensor<static_cast<unsigned>(metric_global_dims::all), float, MAX_METRIC_SIZE, metric_global_dims>
       metric_global_den;
   /// Temporal storage.
   std::array<cf_t, MAX_IDFT_SIZE>  cf_temp;
