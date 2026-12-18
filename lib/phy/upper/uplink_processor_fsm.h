@@ -39,6 +39,9 @@ public:
 ///            in this state.
 /// - Receiving: the processor is receiving symbols.
 /// - Completing: the processor is no longer receiving symbols, and it is waiting to complete all receptions.
+///
+/// Besides the pending PDUs, the state counts the OFDM symbol handlers in progress. The processor returns to \e idle
+/// only when no PDU is pending and no symbol handler is in progress.
 class uplink_processor_fsm : public uplink_processor_fsm_notifier
 {
 public:
@@ -151,12 +154,13 @@ public:
 
     do {
       unsigned nof_pending_pdu_in_queue = get_nof_pending_pdu_in_queue(current_state);
+      uint32_t handler_count            = current_state & symbol_handler_count_mask;
 
       // Actions from waiting the first OFDM symbol state.
       if (is_state_waiting_rx(current_state)) {
         // Transition to receiving if the OFDM symbol is valid.
         if (is_valid) {
-          next_state       = nof_pending_pdu_in_queue | receiving_state_mask;
+          next_state       = nof_pending_pdu_in_queue | receiving_state_mask | (handler_count + symbol_handler_unit);
           allow_processing = true;
           continue;
         }
@@ -164,7 +168,7 @@ public:
         // Transition to wait for completion if:
         // - the OFDM symbol is invalid; and
         // - PDUs are available.
-        next_state       = nof_pending_pdu_in_queue | wait_completion_state_mask;
+        next_state = nof_pending_pdu_in_queue | wait_completion_state_mask | (handler_count + symbol_handler_unit);
         allow_processing = true;
         continue;
       }
@@ -173,16 +177,16 @@ public:
       if (is_state_receiving(current_state)) {
         // Keep the same state if the OFDM symbol is valid.
         if (is_valid) {
-          next_state       = current_state;
+          next_state       = current_state + symbol_handler_unit;
           allow_processing = true;
           continue;
         }
 
-        // Transition to idle if:
+        // Transition to idle, or to wait for the symbol handlers in progress, if:
         // - the OFDM symbol is invalid; and
         // - the PDU queue is empty.
         if (nof_pending_pdu_in_queue == 0) {
-          next_state       = pending_pdu_count_idle;
+          next_state = (handler_count == 0) ? pending_pdu_count_idle : (wait_completion_state_mask | handler_count);
           allow_processing = false;
           continue;
         }
@@ -190,7 +194,7 @@ public:
         // Transition to wait for completion if:
         // - the OFDM symbol is invalid; and
         // - PDUs are available.
-        next_state       = nof_pending_pdu_in_queue | wait_completion_state_mask;
+        next_state = nof_pending_pdu_in_queue | wait_completion_state_mask | (handler_count + symbol_handler_unit);
         allow_processing = true;
         continue;
       }
@@ -199,13 +203,63 @@ public:
       return false;
     } while (!pending_pdu_count.compare_exchange_weak(current_state, next_state));
 
+    ocudu_assert(!allow_processing || ((next_state & symbol_handler_count_mask) != 0),
+                 "Symbol handler counter overflow in state 0x{:08x}.",
+                 next_state);
+
     return allow_processing;
+  }
+
+  /// \brief Notifies the end of an OFDM symbol handler that was allowed by \c on_handle_rx_symbol().
+  ///
+  /// Transitions to \e idle if the state is waiting for completion, no PDU is pending and no other symbol handler is in
+  /// progress.
+  void on_finish_handle_rx_symbol()
+  {
+    uint32_t current_state = pending_pdu_count.load();
+    uint32_t next_state    = current_state;
+
+    do {
+      ocudu_assert((current_state & symbol_handler_count_mask) != 0,
+                   "No symbol handler in progress in state 0x{:08x}.",
+                   current_state);
+
+      next_state = current_state - symbol_handler_unit;
+      if (is_state_wait_pdu_completion(next_state) && (get_nof_pending_pdu_in_queue(next_state) == 0) &&
+          ((next_state & symbol_handler_count_mask) == 0)) {
+        next_state = pending_pdu_count_idle;
+      }
+    } while (!pending_pdu_count.compare_exchange_weak(current_state, next_state));
+  }
+
+  /// \brief Notifies the abandon of a slot that is still receiving symbols.
+  ///
+  /// The abandon is allowed if the state is receiving and no symbol handler is in progress. It transitions to \e idle
+  /// if no PDU is pending, otherwise to wait for completion.
+  ///
+  /// \return True if the remaining PDUs of the slot must be discarded, false otherwise.
+  bool on_discard_stale_slot()
+  {
+    uint32_t current_state = pending_pdu_count.load();
+    uint32_t next_state    = current_state;
+
+    do {
+      if (!is_state_receiving(current_state) || ((current_state & symbol_handler_count_mask) != 0)) {
+        return false;
+      }
+
+      unsigned nof_pending_pdu_in_queue = get_nof_pending_pdu_in_queue(current_state);
+      next_state                        = (nof_pending_pdu_in_queue == 0) ? pending_pdu_count_idle
+                                                                          : (nof_pending_pdu_in_queue | wait_completion_state_mask);
+    } while (!pending_pdu_count.compare_exchange_weak(current_state, next_state));
+
+    return !is_state_idle(next_state);
   }
 
   /// \brief Notifies on completing the processing for the last OFDM symbol.
   ///
-  /// The state machine shall transition to \e idle if the PDU queue is empty, otherwise it transitions to <em>wait
-  /// completion</em>.
+  /// The state machine transitions to <em>wait completion</em>. It reaches \e idle when the symbol handler finishes and
+  /// no PDU is pending.
   void on_processed_last_symbol()
   {
     uint32_t current_state = pending_pdu_count.load();
@@ -217,14 +271,9 @@ public:
       // This method is only reached from receiving state.
       ocudu_assert(is_state_receiving(current_state), "Expected receiving state but got 0x{:08x}", current_state);
 
-      // Transition to idle if the PDU queue is empty.
-      if (nof_pending_pdu_in_queue == 0) {
-        next_state = pending_pdu_count_idle;
-        continue;
-      }
-
-      // Otherwise, transition to wait for completion.
-      next_state = nof_pending_pdu_in_queue | wait_completion_state_mask;
+      // Transition to wait for completion. The symbol handler that calls this method is still in progress, so the
+      // transition to idle happens when it finishes.
+      next_state = nof_pending_pdu_in_queue | (current_state & symbol_handler_count_mask) | wait_completion_state_mask;
     } while (!pending_pdu_count.compare_exchange_weak(current_state, next_state));
   }
 
@@ -249,8 +298,10 @@ public:
                    "The slot repository is in an unexpected state 0x{:08x}.",
                    current_state);
 
-      // Transition to idle if it is the last PDU and the state is waiting for completion.
-      if ((nof_pending_pdu_in_queue == 1) && is_state_wait_pdu_completion(current_state)) {
+      // Transition to idle if it is the last PDU, the state is waiting for completion and no symbol handler is in
+      // progress.
+      if ((nof_pending_pdu_in_queue == 1) && is_state_wait_pdu_completion(current_state) &&
+          ((current_state & symbol_handler_count_mask) == 0)) {
         next_state = pending_pdu_count_idle;
         continue;
       }
@@ -271,6 +322,10 @@ private:
   static constexpr uint32_t receiving_state_mask = 0x20000000;
   /// Waiting for PDUs to complete state mask in the pending PDU count.
   static constexpr uint32_t wait_completion_state_mask = 0x10000000;
+  /// Mask of the count of OFDM symbol handlers in progress.
+  static constexpr uint32_t symbol_handler_count_mask = 0x000ff000;
+  /// Increment of one OFDM symbol handler in progress.
+  static constexpr uint32_t symbol_handler_unit = 0x00001000;
 
   /// Counts the number of pending PDUs.
   std::atomic<uint32_t> pending_pdu_count = {};

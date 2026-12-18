@@ -15,7 +15,9 @@
 #include "signal_processors/srs/srs_estimator_test_doubles.h"
 #include "upper_phy_rx_results_notifier_test_doubles.h"
 #include "ocudu/phy/upper/channel_coding/ldpc/ldpc.h"
+#include <atomic>
 #include <gtest/gtest.h>
+#include <thread>
 
 using namespace ocudu;
 
@@ -1252,6 +1254,118 @@ TEST_F(UplinkProcessorFixture, simultaneous_pusch_discard_and_stop)
 
   stop_thread.join();
   discard_thread.join();
+}
+
+TEST_F(UplinkProcessorFixture, new_slot_discards_stale_receiving_slot)
+{
+  // Get PDU repository, add a PUSCH PDU that ends in the last symbol and release the grid.
+  {
+    unique_uplink_pdu_slot_repository repository = ul_processor->get_pdu_slot_repository(slot);
+    repository->add_pusch_pdu(pusch_pdu);
+  }
+
+  // Notify the first symbols of the slot. The rest of the symbols never reach the processor.
+  unsigned               nof_valid_symbols = 3;
+  uplink_slot_processor& slot_processor    = ul_processor->get_slot_processor(slot);
+  for (unsigned i_symbol = 0; i_symbol != nof_valid_symbols; ++i_symbol) {
+    slot_processor.handle_rx_symbol(i_symbol, true);
+  }
+  ASSERT_FALSE(results_notifier.has_pusch_data_result_been_notified());
+
+  // The processor accepts a new slot.
+  ASSERT_TRUE(ul_processor->get_pdu_slot_repository(slot + 10).is_valid());
+
+  // The PUSCH PDU of the stale slot is reported as discarded without being processed.
+  ASSERT_FALSE(pusch_executor.has_pending_tasks());
+  ASSERT_FALSE(pusch_spy->has_process_method_been_called());
+  ASSERT_TRUE(results_notifier.has_pusch_data_result_been_notified());
+  const auto& pusch_uci = results_notifier.get_last_pusch_uci_result();
+  ASSERT_TRUE(pusch_uci.has_value());
+  ASSERT_TRUE(pusch_uci->harq_ack.has_value());
+  ASSERT_EQ(pusch_uci->harq_ack->status, uci_status::unknown);
+
+  // A late symbol of the stale slot is ignored.
+  results_notifier.clear();
+  ul_processor->get_slot_processor(slot).handle_rx_symbol(slot_end_symbol_index, true);
+  ASSERT_FALSE(pusch_executor.has_pending_tasks());
+  ASSERT_FALSE(results_notifier.has_pusch_data_result_been_notified());
+}
+
+TEST_F(UplinkProcessorFixture, stale_receiving_slot_waits_for_running_pdus)
+{
+  // Get PDU repository, add a PUCCH PDU in the first symbol and a PUSCH PDU that ends in the last symbol.
+  {
+    unique_uplink_pdu_slot_repository repository = ul_processor->get_pdu_slot_repository(slot);
+    repository->add_pucch_pdu(pucch_f0_pdu);
+    repository->add_pusch_pdu(pusch_pdu);
+  }
+
+  // Notify the first symbol. The PUCCH processing is enqueued and the rest of the symbols never arrive.
+  ul_processor->get_slot_processor(slot).handle_rx_symbol(0, true);
+  ASSERT_TRUE(pucch_executor.has_pending_tasks());
+
+  // The PUSCH PDU is discarded, but the processor waits for the enqueued PUCCH processing.
+  ASSERT_FALSE(ul_processor->get_pdu_slot_repository(slot + 10).is_valid());
+  ASSERT_TRUE(results_notifier.has_pusch_data_result_been_notified());
+
+  // The processor accepts a new slot once the PUCCH processing completes.
+  ASSERT_TRUE(pucch_executor.run_pending_tasks());
+  ASSERT_TRUE(ul_processor->get_pdu_slot_repository(slot + 20).is_valid());
+}
+
+TEST_F(UplinkProcessorFixture, concurrent_stale_slot_discard_and_late_symbols)
+{
+  static constexpr unsigned nof_rounds               = 2000;
+  static constexpr unsigned nof_symbols_before_stall = 3;
+
+  for (unsigned i_round = 0; i_round != nof_rounds; ++i_round) {
+    slot_point round_slot = slot + 10 * i_round;
+    results_notifier.clear();
+
+    // Get PDU repository for the round slot, add a PUSCH PDU that ends in the last symbol and release the grid.
+    {
+      unique_uplink_pdu_slot_repository repository = ul_processor->get_pdu_slot_repository(round_slot);
+      ASSERT_TRUE(repository.is_valid()) << "Round " << i_round;
+      repository->add_pusch_pdu(pusch_pdu);
+    }
+
+    // Notify the first symbols of the slot.
+    uplink_slot_processor& slot_processor = ul_processor->get_slot_processor(round_slot);
+    for (unsigned i_symbol = 0; i_symbol != nof_symbols_before_stall; ++i_symbol) {
+      slot_processor.handle_rx_symbol(i_symbol, true);
+    }
+
+    // Deliver the late symbols of the slot while the processor is requested for a new slot. Both threads start at the
+    // same time to overlap the symbol handlers with the discard of the stale slot.
+    std::atomic<bool> start = false;
+    std::atomic<bool> done  = false;
+    std::thread       late_symbols_thread([&slot_processor, &start, &done]() {
+      while (!start.load(std::memory_order_acquire)) {
+      }
+      for (unsigned i_symbol = nof_symbols_before_stall; i_symbol != MAX_NSYMB_PER_SLOT; ++i_symbol) {
+        slot_processor.handle_rx_symbol(i_symbol, true);
+      }
+      done.store(true, std::memory_order_release);
+    });
+    std::thread       new_slot_thread([this, round_slot, &start, &done]() {
+      while (!start.load(std::memory_order_acquire)) {
+      }
+      while (!done.load(std::memory_order_acquire)) {
+        if (ul_processor->get_pdu_slot_repository(round_slot + 10).is_valid()) {
+          return;
+        }
+      }
+    });
+    start.store(true, std::memory_order_release);
+    late_symbols_thread.join();
+    new_slot_thread.join();
+
+    // Complete the PUSCH processing if the late symbols won the race.
+    pusch_executor.run_pending_tasks();
+
+    // The PUSCH PDU is either processed or discarded, exactly once.
+    ASSERT_EQ(results_notifier.get_nof_pusch_data_results(), 1) << "Round " << i_round;
+  }
 }
 
 } // namespace

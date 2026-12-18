@@ -5,6 +5,7 @@
 
 #include "uplink_processor_impl.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/adt/scope_exit.h"
 #include "ocudu/instrumentation/traces/du_traces.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/phy/support/prach_buffer_context.h"
@@ -97,6 +98,10 @@ unique_uplink_pdu_slot_repository uplink_processor_impl::get_pdu_slot_repository
   // slot is discarded and the FSM is left back at idle state.
   discard_slot();
 
+  // Discard the current slot if it is still receiving symbols. The processor is reused one pipeline depth after the
+  // current slot, so its missing symbols are lost and would otherwise keep the processor busy indefinitely.
+  discard_stale_slot();
+
   // Try to configure a new slot in the state machine. Return an invalid repository if not possible.
   if (!state_machine.start_new_slot(slot)) {
     return {};
@@ -122,6 +127,9 @@ void uplink_processor_impl::handle_rx_symbol(unsigned end_symbol_index, bool is_
   if (!state_machine.on_handle_rx_symbol(is_valid)) {
     return;
   }
+
+  // Notify the end of the symbol handling to the state machine on every return path.
+  auto on_handler_exit = make_scope_exit([this]() { state_machine.on_finish_handle_rx_symbol(); });
 
   // Verify that the symbol index is in increasing order.
   if (end_symbol_index < nof_processed_symbols) {
@@ -540,6 +548,34 @@ void uplink_processor_impl::discard_slot()
 
   logger.warning(current_slot.sfn(), current_slot.slot_index(), "Discarded uplink slot. Ignoring processing.");
 
+  discard_unprocessed_pdus();
+}
+
+void uplink_processor_impl::discard_stale_slot()
+{
+  // Skip any processing if stop was requested.
+  auto stop_token = stop_control.get_token();
+  if (stop_token.is_stop_requested()) {
+    return;
+  }
+
+  // Notify to the state machine the discard of the slot. It skips the discard if the slot is not receiving symbols or
+  // a symbol handler is in progress.
+  if (!state_machine.on_discard_stale_slot()) {
+    return;
+  }
+
+  logger.warning(current_slot.sfn(),
+                 current_slot.slot_index(),
+                 "Discarded uplink slot after {} of {} symbols. Ignoring processing.",
+                 nof_processed_symbols,
+                 MAX_NSYMB_PER_SLOT);
+
+  discard_unprocessed_pdus();
+}
+
+void uplink_processor_impl::discard_unprocessed_pdus()
+{
   // After discarding all requests, other valid OFDM symbols will be reported as they do not contain any associated
   // requests. Because of this, we deactivate the alternative slot processor.
   alternative_processor.deactivate_slot();

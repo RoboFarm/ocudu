@@ -201,6 +201,12 @@ private:
   // See uplink_slot_processor interface for documentation.
   void discard_slot() override;
 
+  /// Discards the PDUs of the current slot if it is still receiving symbols and no symbol handler is in progress.
+  void discard_stale_slot();
+
+  /// Notifies the PDUs of the symbols that are not processed yet as discarded.
+  void discard_unprocessed_pdus();
+
   /// \brief Processes the physical layer PDUs associated to the received symbols.
   ///
   /// Retrieves the PDUs by which the last symbol in the allocation matches the given \c end_symbol_index and forwards
