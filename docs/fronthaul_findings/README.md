@@ -9,7 +9,7 @@ server with a 6.17 PREEMPT_RT kernel. The gNB threads could run on 15 CPUs.
 | Uplink processors stuck until a restart | Lost or misrouted uplink symbols | Fixed in `d00427733a` and `fa808421c9` |
 | Random access fails although the preamble is strong | Preambles arrive 0.6 to 0.8 us early | Fixed in `66cd85d662`, the reason for the early arrival is unknown |
 | Uplink NOK of about 6% at full uplink load | Not reproduced, probably the OLLA target | Closed, 0.005% in the last test |
-| Uplink uses one layer although `max_rank` is 4 | SRS disabled, and the UE supports one layer in n25 | Explained, no change needed |
+| Uplink uses one layer although `max_rank` is 4 | SRS disabled, and the UE supports one layer in n25 and n66 | Explained, no change needed |
 
 ## Receiver queue overflow
 
@@ -120,8 +120,16 @@ The scheduler selects the number of uplink layers from SRS measurements. SRS is 
 `ue_channel_state_manager::get_nof_ul_layers()` always returns 1, whatever `max_rank` is.
 
 With `srs: type_enabled: periodic` in `cell_cfg` the gNB received the SRS on the FDD cell (`srs_ta` has a value), but the
-uplink stayed at one layer. The capability of the UE for n25 gives the reason: `maxNumberMIMO-LayersCB-PUSCH` is
-`oneLayer` and `maxNumberSRS-Ports-PerResource` is `n1`. Set `rrc_level: debug` to see the capability in the gNB log.
+uplink stayed at one layer. The capability of the UE gives the reason: for both n25 and n66 `maxNumberMIMO-LayersCB-PUSCH`
+is `oneLayer` and `maxNumberSRS-Ports-PerResource` is `n1`. The gNB then configures `maxRank` 1 and one SRS port. Set
+`rrc_level: debug` to see the capability in the gNB log.
+
+Without a second layer, SRS only costs capacity. At full uplink load in n66 the throughput was 77.8 Mbps with SRS and
+81.3 Mbps without it, both at MCS 28 (short samples of 15 s and 6 s).
 
 To get uplink MIMO, enable SRS and use a UE and band for which the capability reports at least two layers and two SRS ports.
 The gNB only reads these values from band combinations with a single band entry. It skips carrier aggregation combinations.
+
+The gNB only asks the UE for the band of the serving cell, and the core network can return a stored capability at the next
+attach. From the code, a capability stored in one band may therefore lack the layers of another band, and the gNB then uses
+one layer. This was not tested.
