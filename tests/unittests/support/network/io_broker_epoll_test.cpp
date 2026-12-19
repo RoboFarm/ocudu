@@ -10,6 +10,8 @@
 #include <future>
 #include <gtest/gtest.h>
 #include <netinet/in.h>
+#include <sched.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/un.h> // for unix sockets
 
@@ -278,3 +280,43 @@ TEST_F(io_broker_epoll, error_callback_called_when_epollhup)
   f.wait();
   ASSERT_EQ(this->error_count, 1);
 }
+
+// The thread affinity is not set when TSAN is enabled.
+#ifndef HAVE_TSAN
+TEST(io_broker_epoll_affinity, broker_thread_only_runs_on_the_configured_cpu)
+{
+  const auto available_cpus = os_sched_affinity_bitmask::available_cpus().get_cpu_ids();
+  if (available_cpus.size() < 2) {
+    GTEST_SKIP() << "At least two available CPUs are required";
+  }
+  const size_t cpu = available_cpus.back();
+
+  std::promise<::cpu_set_t> p;
+  std::future<::cpu_set_t>  fut = p.get_future();
+  inline_task_executor      executor;
+  auto                      broker = create_io_broker(
+      io_broker_type::epoll,
+      io_broker_config{os_thread_realtime_priority::no_realtime(), os_sched_affinity_bitmask(cpu)});
+
+  // The event is ready from the start, so the broker thread calls the handler once.
+  unique_fd event_fd{::eventfd(1, EFD_CLOEXEC | EFD_NONBLOCK)};
+  ASSERT_TRUE(event_fd.is_open());
+  const int raw_event_fd = event_fd.value();
+  auto      sub          = broker->register_fd(std::move(event_fd), executor, [&p, raw_event_fd]() {
+    uint64_t value;
+    if (::read(raw_event_fd, &value, sizeof(value)) != sizeof(value)) {
+      return;
+    }
+    ::cpu_set_t cpuset;
+    CPU_ZERO(&cpuset);
+    ::sched_getaffinity(0, sizeof(cpuset), &cpuset);
+    p.set_value(cpuset);
+  });
+  ASSERT_TRUE(sub.registered());
+
+  ASSERT_EQ(fut.wait_for(std::chrono::seconds{10}), std::future_status::ready);
+  const ::cpu_set_t cpuset = fut.get();
+  ASSERT_EQ(CPU_COUNT(&cpuset), 1);
+  ASSERT_TRUE(CPU_ISSET(cpu, &cpuset));
+}
+#endif // HAVE_TSAN

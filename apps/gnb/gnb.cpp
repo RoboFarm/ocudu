@@ -401,8 +401,17 @@ int main(int argc, char** argv)
   worker_manager workers{worker_manager_cfg};
 
   // Create IO broker.
-  const auto&                main_pool_cpu_mask = gnb_cfg.expert_execution_cfg.affinities.main_pool_cpu_cfg.mask;
-  io_broker_config           io_broker_cfg(os_thread_realtime_priority::min() + 5, main_pool_cpu_mask);
+  // Pin its thread to one CPU, the last one of the main pool or of the process if no main pool CPUs are configured.
+  // When this low priority real-time thread can run on several CPUs and waits behind a main pool worker with its
+  // migration disabled, the kernel keeps trying to push the worker to another CPU and slows it down.
+  const auto& main_pool_cpu_mask = gnb_cfg.expert_execution_cfg.affinities.main_pool_cpu_cfg.mask;
+  const auto& io_broker_cpus =
+      main_pool_cpu_mask.any() ? main_pool_cpu_mask : os_sched_affinity_bitmask::available_cpus();
+  os_sched_affinity_bitmask io_broker_cpu_mask;
+  if (io_broker_cpus.any()) {
+    io_broker_cpu_mask.set(io_broker_cpus.get_cpu_ids().back());
+  }
+  io_broker_config           io_broker_cfg(os_thread_realtime_priority::min() + 5, io_broker_cpu_mask);
   std::unique_ptr<io_broker> epoll_broker = create_io_broker(io_broker_type::epoll, io_broker_cfg);
 
   // Create a DU-high timer source.
