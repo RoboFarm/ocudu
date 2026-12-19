@@ -10,6 +10,7 @@ server with a 6.17 PREEMPT_RT kernel. The gNB threads could run on 15 CPUs.
 | Random access fails although the preamble is strong | Preambles arrive 0.6 to 0.8 us early | Fixed in `66cd85d662`, the reason for the early arrival is unknown |
 | Uplink NOK of about 6% at full uplink load | Not reproduced, probably the OLLA target | Closed, 0.005% in the last test |
 | Uplink uses one layer although `max_rank` is 4 | SRS disabled, and the UE supports one layer in n25 and n66 | Explained, no change needed |
+| Uplink limited to 81 Mbps | PUSCH limited to 64QAM by the configuration | 256QAM gives about 107 Mbps in n66 |
 
 ## Receiver queue overflow
 
@@ -133,3 +134,16 @@ The gNB only reads these values from band combinations with a single band entry.
 The gNB only asks the UE for the band of the serving cell, and the core network can return a stored capability at the next
 attach. From the code, a capability stored in one band may therefore lack the layers of another band, and the gNB then uses
 one layer. This was not tested.
+
+## Uplink 256QAM
+
+With one layer and 64QAM the uplink already used the highest MCS. The UE supports 256QAM in the uplink, so `mcs_table` of the
+PUSCH was changed from `qam64` to `qam256`. Full uplink load in n66, one layer, SRS disabled:
+
+| `mcs_table` | Median throughput | Maximum | MCS | PUSCH SNR | NOK |
+|---|---|---|---|---|---|
+| `qam64` | 81.3 Mbps | 81.3 Mbps | 28 | 25.8 dB | about 0% |
+| `qam256` | 107.0 Mbps | 109.0 Mbps | 26 to 27 | 27.1 dB | 2.6% |
+
+The `qam64` row is a sample of 6 s, the `qam256` row covers 162 s. With 256QAM the outer loop link adaptation reached its
+limit of 5 dB (`olla_max_snr_offset`). 256QAM was not tested in n25.
