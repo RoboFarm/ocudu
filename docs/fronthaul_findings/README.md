@@ -1,0 +1,108 @@
+# Open Fronthaul findings, December 2026
+
+Findings from load tests of the gNB with a split 7.2 radio unit: two FDD cells, 20 MHz, 15 kHz SCS, 4T4R, DPDK, on a
+server with a 6.17 PREEMPT_RT kernel. The gNB threads could run on 15 CPUs.
+
+| Problem | Cause | Status |
+|---|---|---|
+| Receiver queue overflow under full downlink load | Kernel keeps trying to push a busy worker to another CPU | Main trigger fixed in `3253dc36b6`, second trigger has a workaround |
+| Uplink processors stuck until a restart | Lost or misrouted uplink symbols | Fixed in `d00427733a` and `fa808421c9` |
+| Random access fails although the preamble is strong | Preambles arrive 0.6 to 0.8 us early | Fixed in `66cd85d662`, the reason for the early arrival is unknown |
+| Uplink NOK of about 6% at full uplink load | Not reproduced, probably the OLLA target | Open, one confirming test left |
+
+## Receiver queue overflow
+
+### Symptoms
+
+- Bursts of `Failed to dispatch receiver task for sector#N`, about 9000 in 2 minutes at full downlink load.
+- `rx_late` and `latest_msg_us` (up to 80 ms) rise in the OFH sector metrics, and uplink symbols are missed.
+- The average load is not the reason. The strand that handles the received messages was only about 39% busy.
+
+### Cause
+
+1. A real-time thread of the gNB waits on the CPU of a `main_pool` worker while its migration is disabled, for example
+   because it holds a kernel lock.
+2. The scheduler cannot move the waiting thread, so `push_rt_task()` asks the `migration/N` thread to push the running
+   worker to another CPU instead.
+3. `find_lock_lowest_rq()` only accepts the task at the head of the pushable list. With `CONFIG_PREEMPTION` this check
+   always runs, and a running task is never in that list, so the push always fails.
+4. The push is repeated until the worker sleeps: about 1400 times per 10 ms, which took about 44% of the CPU time of the
+   worker. The worker falls behind, does not sleep, and the receiver queue overflows.
+
+Steps 2 and 3 come from reading the mainline v6.17 source, not the source of the distribution kernel. The same code was in
+the mainline master branch on 2026-12-19. The measurements match it: many attempts and no CPU change of the worker.
+
+### Threads that trigger it
+
+| Waiting thread | Why | Status |
+|---|---|---|
+| `io_broker_epoll` | Low real-time priority, same CPUs as the workers | Fixed in `3253dc36b6`: pinned to one CPU |
+| `ws_server` | Normal thread, boosted by priority inheritance, at the periodic metrics report | Not fixed in the code, see the workaround |
+| Another `main_pool` worker | Waits behind a worker with the same priority | Not fixed, rare |
+
+A thread that can only run on one CPU is never put in the pushable list, so pinning the waiting thread avoids the problem.
+
+The fix needed two changes. The epoll IO broker ignored the CPU mask of its configuration, and that mask is empty when
+`main_pool_cpus` is not configured. The gNB now uses the last CPU of `main_pool_cpus`, or the last CPU available to the
+process. The other applications apply the configured mask but do not select a single CPU.
+
+### Results at full downlink load
+
+| Test | Duration | Dropped messages |
+|---|---|---|
+| Before | 2 min | 9270 |
+| `io_broker_epoll` pinned (`3253dc36b6`) | 23 min | 488 |
+| Same, later run | 20 min | 1668 (1393 with `ws_server` waiting, 275 with a worker waiting) |
+| `ws_server` pinned too | 21 min | 0 |
+
+The last run also had no late messages and no missed uplink symbols. No worker waited behind another worker in that run, but
+the pinning does not prevent it, so that case can still occur.
+
+### Workaround for `ws_server`
+
+It is lost when the gNB restarts. Use a CPU of the gNB, here 16:
+
+```bash
+TID=$(ps -L -o tid=,comm= -p "$(pgrep -x gnb)" | awk '$2=="ws_server"{print $1}')
+sudo taskset -cp 16 "$TID"
+```
+
+### If it has to be continued
+
+- Pin `ws_server` in `apps/services/remote_control/remote_server.cpp`. The thread is created without a CPU mask.
+- Run each `main_pool` worker on its own CPU. This needs a test of its own, as `ru_timing` and the `ru_txrx` threads
+  preempt the workers.
+- Report the push problem to the kernel developers.
+
+### Ruled out
+
+Long preemptions of the worker, `ru_timing` and `ru_txrx`, SMIs, changes of the CPU clock, virtualization, and the average
+load of the strand.
+
+### Trace scripts
+
+Both only read scheduler events, need root and bpftrace, and refuse to start without downlink load. They expect the gNB log
+in `/tmp/gnb.log` with the OFH metrics enabled. The CPU numbers in them are those of the test server.
+
+- `run_window.sh`: splits the time of each gNB thread into running, preempted and asleep, per 10 ms.
+- `run_head.sh`: names the thread that waits while the kernel tries to push a worker. `rt_head.bt` contains structure
+  offsets that are only valid for kernel 6.17.0-1013-realtime. Read them from the BTF data for another kernel.
+
+## Stuck uplink processors
+
+An uplink processor that received a part of the symbols of a slot waited for the rest without a timeout. The processor pool
+also stored the symbol routing of a slot before it knew that the processor accepted it, so a rejected slot redirected late
+symbols of an older slot. Each stuck processor then rejected its slots with `UL processor is busy` until a restart, which
+lost HARQ feedback (26% to 31% downlink NOK) and PRACH occasions. After the fix the downlink NOK was 0.01% to 0.31%.
+
+## Early PRACH preambles
+
+The preambles arrived 0.57 to 0.82 us early, and the detector started its window at zero delay. In a replay of captured IQ
+data it detected 1 of 525 preambles before the fix and 525 of 525 after it. Why the preambles arrive early is unknown.
+
+## Uplink NOK at full uplink load
+
+About 6% NOK was seen once at about 75 Mbps and MCS 27. The log of that test is gone. A later test gave 0.00% at 80 to
+82 Mbps, MCS 28 and 25 dB PUSCH SNR. With small grants the NOK was 0.00% to 0.11% at 25 to 30 dB and 1.9% to 2.7% at 20 to
+25 dB. The configuration sets `olla_target_bler` to 0.1 for the PUSCH, which accepts up to about 10% NOK at a marginal SNR.
+This probably explains the 6%, but it is not proven.

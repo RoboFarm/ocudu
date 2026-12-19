@@ -1,0 +1,51 @@
+// Names the thread that makes the kernel push a gNB worker away, read from the run queue's pushable list.
+// $1 = duration in seconds. Times are CLOCK_MONOTONIC ns.
+// Offsets for 6.17.0-1013-realtime (from BTF): task_struct.pushable_tasks.node_list = 2512 + 24,
+// rq.rt.pushable_tasks = 768 + 1640. run_head.sh checks the kernel version.
+
+kprobe:push_cpu_stop
+{
+  @pushes[cpu] = count();
+  if (nsecs - @cs[cpu] >= 10000000) {
+    if (@c[cpu] > 200) {
+      // end time, CPU, attempts, window_us, task being pushed
+      @EV_STORM[nsecs, cpu, @c[cpu], (nsecs - @cs[cpu]) / 1000, ((struct task_struct *)arg0)->comm] = 1;
+    }
+    @cs[cpu] = nsecs;
+    @c[cpu] = 0;
+  }
+  @c[cpu] += 1;
+  if (@c[cpu] % 200 == 50) {
+    $p = (struct task_struct *)arg0;
+    $rq = $p->se.cfs_rq->rq;
+    $n = (uint64)$rq->rt.pushable_tasks.node_list.next;
+    if ($n != (uint64)$rq + 2408) {
+      $w = (struct task_struct *)($n - 2536);
+      // time, CPU, CPU of the run queue read (must match), pushed task, waiting task, its tid, kernel prio now,
+      // its normal prio, migration_disabled, nr_cpus_allowed
+      @EV_HEAD[nsecs, cpu, (int64)$rq->cpu, $p->comm, $w->comm, $w->pid, $w->prio, $w->normal_prio,
+               $w->migration_disabled, $w->nr_cpus_allowed] = 1;
+    } else {
+      @list_empty[cpu] = count();
+    }
+  }
+}
+
+// Who gets boosted, and by whom.
+tracepoint:sched:sched_pi_setprio
+/args->newprio < 100/
+{
+  @boost[args->comm, args->pid, args->oldprio, args->newprio, comm] = count();
+}
+
+// What a boosted gNB non-RT thread was doing when it lost its CPU.
+tracepoint:sched:sched_switch
+/args->prev_prio < 100 && (args->prev_state & 0xff) == 0 &&
+ (strncmp(args->prev_comm, "gnb_ocudu", 9) == 0 || strncmp(args->prev_comm, "ws_server", 9) == 0)/
+{
+  @stack[args->prev_comm, args->prev_pid, kstack(14), ustack(6)] = count();
+}
+
+interval:s:$1 { exit(); }
+
+END { clear(@c); clear(@cs); }

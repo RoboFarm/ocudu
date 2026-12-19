@@ -1,0 +1,57 @@
+// Splits each gNB RT thread's time into running / preempted / asleep, per window of >= 10 ms.
+// Only busy or heavily preempted windows are stored, in a map printed at exit.
+// $1 = duration in seconds. Times are CLOCK_MONOTONIC ns.
+
+tracepoint:sched:sched_switch
+/strncmp(args->prev_comm, "main_pool", 9) == 0 || strncmp(args->prev_comm, "ru_t", 4) == 0/
+{
+  $o = args->prev_pid;
+  if (@on[$o] != 0) { @run[$o] += nsecs - @on[$o]; }
+  @off[$o]  = nsecs;
+  @ocpu[$o] = cpu;
+  @pre[$o]  = (args->prev_state & 0xff) == 0 ? 1 : 0;
+  @by[$o]   = args->next_comm;
+  @byru[$o] = strncmp(args->next_comm, "ru_t", 4) == 0 ? 1 : 0;
+}
+
+tracepoint:sched:sched_switch
+/(strncmp(args->next_comm, "main_pool", 9) == 0 || strncmp(args->next_comm, "ru_t", 4) == 0) && @off[args->next_pid] != 0/
+{
+  $p = args->next_pid;
+  $now = nsecs;
+  $d = $now - @off[$p];
+  if (@pre[$p] == 1) {
+    @pt[$p] += $d;
+    @pn[$p] += 1;
+    if (@byru[$p] == 1) { @pr[$p] += $d; }
+    if (@ocpu[$p] != cpu) { @mg[$p] += 1; }
+    @preempted_us_by[@by[$p]] = sum($d / 1000);
+  } else {
+    @sl[$p] += $d;
+  }
+  @on[$p] = $now;
+
+  if (@ws[$p] == 0) {
+    @ws[$p] = $now;
+    @run[$p] = 0; @pt[$p] = 0; @pr[$p] = 0; @sl[$p] = 0; @pn[$p] = 0; @mg[$p] = 0;
+  } else if ($now - @ws[$p] >= 10000000) {
+    @windows[args->next_comm] = count();
+    @total_run_us[args->next_comm] = sum(@run[$p] / 1000);
+    @total_preempted_us[args->next_comm] = sum(@pt[$p] / 1000);
+    if (@pt[$p] > 1500000 || (@run[$p] > 7000000 && strncmp(args->next_comm, "main_pool", 9) == 0)) {
+      // end time, thread, length_us, run_us, asleep_us, preempted_us, of which by ru_*, times preempted, moved CPU, cpu now
+      @EV_WIN[$now, args->next_comm, ($now - @ws[$p]) / 1000, @run[$p] / 1000, @sl[$p] / 1000,
+              @pt[$p] / 1000, @pr[$p] / 1000, @pn[$p], @mg[$p], cpu] = 1;
+    }
+    @ws[$p] = $now;
+    @run[$p] = 0; @pt[$p] = 0; @pr[$p] = 0; @sl[$p] = 0; @pn[$p] = 0; @mg[$p] = 0;
+  }
+}
+
+interval:s:$1 { exit(); }
+
+END
+{
+  clear(@on); clear(@off); clear(@ocpu); clear(@pre); clear(@by); clear(@byru); clear(@ws);
+  clear(@run); clear(@pt); clear(@pr); clear(@sl); clear(@pn); clear(@mg);
+}
