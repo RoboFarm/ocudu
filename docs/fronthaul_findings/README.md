@@ -10,7 +10,7 @@ server with a 6.17 PREEMPT_RT kernel. The gNB threads could run on 15 CPUs.
 | Random access fails although the preamble is strong | Preambles arrive 0.6 to 0.8 us early | Fixed in `66cd85d662`, the reason for the early arrival is unknown |
 | Uplink NOK of about 6% at full uplink load | Not reproduced, probably the OLLA target | Closed, 0.005% in the last test |
 | Uplink uses one layer although `max_rank` is 4 | SRS disabled, and the UE supports one layer in n25 and n66 | Explained, no change needed |
-| Uplink limited to 81 Mbps | PUSCH limited to 64QAM by the configuration | 256QAM gives about 107 Mbps in n66 |
+| Uplink limited to 81 Mbps | PUSCH limited to 64QAM by the configuration | 256QAM gives about 107 Mbps in n66, and 103 Mbps with SRS |
 
 ## Receiver queue overflow
 
@@ -146,4 +146,19 @@ PUSCH was changed from `qam64` to `qam256`. Full uplink load in n66, one layer, 
 | `qam256` | 107.0 Mbps | 109.0 Mbps | 26 to 27 | 27.1 dB | 2.6% |
 
 The `qam64` row is a sample of 6 s, the `qam256` row covers 162 s. With 256QAM the outer loop link adaptation reached its
-limit of 5 dB (`olla_max_snr_offset`). 256QAM was not tested in n25.
+limit of 5 dB (`olla_max_snr_offset`).
+
+Both cells with 256QAM and periodic SRS enabled, full uplink load, one layer:
+
+| Cell | Duration | Median throughput | MCS | PUSCH SNR | NOK |
+|---|---|---|---|---|---|
+| n66 | 408 s | 103.0 Mbps | 26 to 27 | 27.1 dB | 1.7% |
+| n25 | 263 s | 90.7 Mbps | 26 | 25.9 dB | 9.3% |
+
+The NOK in n25 is close to the configured `olla_target_bler` of 0.1. No uplink symbols were missed in n25 during the test,
+so the fronthaul is not the reason. With SRS enabled, n66 missed about one uplink symbol per second, only symbol 13, with no
+visible effect on the throughput. No symbols were missed in a 402 s uplink test in n25 with 64QAM and without SRS.
+
+The n66 test also had one receiver queue overflow of 46 ms (1605 dropped messages), although `io_broker_epoll` and
+`ws_server` were pinned. The waiting thread was not traced. A worker waiting behind another worker is the remaining known
+trigger.
