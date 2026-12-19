@@ -8,7 +8,8 @@ server with a 6.17 PREEMPT_RT kernel. The gNB threads could run on 15 CPUs.
 | Receiver queue overflow under full downlink load | Kernel keeps trying to push a busy worker to another CPU | Main trigger fixed in `3253dc36b6`, second trigger has a workaround |
 | Uplink processors stuck until a restart | Lost or misrouted uplink symbols | Fixed in `d00427733a` and `fa808421c9` |
 | Random access fails although the preamble is strong | Preambles arrive 0.6 to 0.8 us early | Fixed in `66cd85d662`, the reason for the early arrival is unknown |
-| Uplink NOK of about 6% at full uplink load | Not reproduced, probably the OLLA target | Open, one confirming test left |
+| Uplink NOK of about 6% at full uplink load | Not reproduced, probably the OLLA target | Closed, 0.005% in the last test |
+| Uplink uses one layer although `max_rank` is 4 | SRS disabled, and the UE supports one layer in n25 | Explained, no change needed |
 
 ## Receiver queue overflow
 
@@ -102,7 +103,25 @@ data it detected 1 of 525 preambles before the fix and 525 of 525 after it. Why 
 
 ## Uplink NOK at full uplink load
 
-About 6% NOK was seen once at about 75 Mbps and MCS 27. The log of that test is gone. A later test gave 0.00% at 80 to
-82 Mbps, MCS 28 and 25 dB PUSCH SNR. With small grants the NOK was 0.00% to 0.11% at 25 to 30 dB and 1.9% to 2.7% at 20 to
-25 dB. The configuration sets `olla_target_bler` to 0.1 for the PUSCH, which accepts up to about 10% NOK at a marginal SNR.
-This probably explains the 6%, but it is not proven.
+About 6% NOK was seen once at about 75 Mbps and MCS 27. The log of that test is gone, and the problem did not come back:
+
+| Test | Throughput | PUSCH SNR | NOK |
+|---|---|---|---|
+| 124 s at MCS 28 | 80 to 82 Mbps | 25 dB | 0.00% |
+| 199 s at MCS 28 (`3253dc36b6`) | 81.3 Mbps | 25.2 dB | 0.005% (9 of 198911 blocks) |
+
+With small grants the NOK was 0.00% to 0.11% at 25 to 30 dB and 1.9% to 2.7% at 20 to 25 dB. The configuration sets
+`olla_target_bler` to 0.1 for the PUSCH, which accepts up to about 10% NOK at a marginal SNR. This probably explains the
+6%, but it is not proven.
+
+## Uplink with one layer
+
+The scheduler selects the number of uplink layers from SRS measurements. SRS is disabled by default, and without it
+`ue_channel_state_manager::get_nof_ul_layers()` always returns 1, whatever `max_rank` is.
+
+With `srs: type_enabled: periodic` in `cell_cfg` the gNB received the SRS on the FDD cell (`srs_ta` has a value), but the
+uplink stayed at one layer. The capability of the UE for n25 gives the reason: `maxNumberMIMO-LayersCB-PUSCH` is
+`oneLayer` and `maxNumberSRS-Ports-PerResource` is `n1`. Set `rrc_level: debug` to see the capability in the gNB log.
+
+To get uplink MIMO, enable SRS and use a UE and band for which the capability reports at least two layers and two SRS ports.
+The gNB only reads these values from band combinations with a single band entry. It skips carrier aggregation combinations.
