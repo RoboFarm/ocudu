@@ -7,7 +7,7 @@ server with a 6.17 PREEMPT_RT kernel. The gNB threads could run on 15 CPUs.
 |---|---|---|
 | Receiver queue overflow under full downlink load | Kernel keeps trying to push a busy worker to another CPU | Main trigger fixed in `3253dc36b6`, second trigger has a workaround |
 | Uplink processors stuck until a restart | Lost or misrouted uplink symbols | Fixed in `d00427733a` and `fa808421c9` |
-| Random access fails although the preamble is strong | Preambles arrive 0.6 to 0.8 us early | Fixed in `66cd85d662`, the reason for the early arrival is unknown |
+| Random access fails although the preamble is strong | Preambles arrive 0.6 to 0.8 us early | Fixed in `66cd85d662`, the early arrival probably comes from the radio unit |
 | Uplink NOK of about 6% at full uplink load | Not reproduced, probably the OLLA target | Closed, 0.005% in the last test |
 | Uplink uses one layer although `max_rank` is 4 | SRS disabled, and the UE supports one layer in n25 and n66 | Explained, no change needed |
 | Uplink limited to 81 Mbps | PUSCH limited to 64QAM by the configuration | 256QAM gives about 107 Mbps in n66, and 103 Mbps with SRS |
@@ -100,7 +100,41 @@ lost HARQ feedback (26% to 31% downlink NOK) and PRACH occasions. After the fix 
 ## Early PRACH preambles
 
 The preambles arrived 0.57 to 0.82 us early, and the detector started its window at zero delay. In a replay of captured IQ
-data it detected 1 of 525 preambles before the fix and 525 of 525 after it. Why the preambles arrive early is unknown.
+data it detected 1 of 525 preambles before the fix and 525 of 525 after it.
+
+### Where the early arrival comes from
+
+The offset is most likely inside the radio unit, between its PRACH path and its data path. The internal cause is unknown.
+
+| Signal | Arrival relative to the expected time |
+|---|---|
+| PRACH format 0, measured on IQ data | 0.76 us early (median) |
+| PUSCH and PUCCH after random access, before any timing correction | about 0.8 to 1.3 us late |
+
+- The second row comes from the first timing advance command after random access, which was 32 or 33 in 520 of 523
+  attaches. The two rows come from different attaches.
+- The two paths differ by about 1.9 us. The radio unit is configured with an `ul-fft-sampling-offset` of 8 Ts for the data
+  endpoints and 0 for the PRACH endpoints, which explains only 0.26 us. About 1.6 us remain unexplained.
+- The gNB sends a C-plane `timeOffset` of 3168 Ts, which is the length of the cyclic prefix of format 0 and correct.
+
+### Test of the sampling offset of the radio unit
+
+The `ul-fft-sampling-offset` of the four n25 PRACH endpoints was changed from 0 to 48 Ts, with the carriers inactive during
+the change. This should delay the preambles by 1.56 us. The radio unit accepted the value and returned it when read back.
+
+The IQ data shifted in software shows what the fixed detector reports in each case:
+
+| Case | Preambles | Reported as 0.00 us | Median detection metric |
+|---|---|---|---|
+| Simulated, no shift | 525 | 100% | 33 |
+| Simulated, 1.56 us later | 525 | 43% | 33 |
+| Simulated, 1.56 us earlier | 525 | 100% of the 517 detected | 8 |
+| Measured with 48 Ts | 9 | 100% | 32 |
+
+The measurement matches the case without a shift, so the radio unit does not seem to apply the value to PRACH. The sample is
+small, and a restart of the radio unit after the change was not tested. The value was set back to 0.
+
+The gNB fix handles the early arrival: all 9 strong preambles of the test were detected.
 
 ## Uplink NOK at full uplink load
 
